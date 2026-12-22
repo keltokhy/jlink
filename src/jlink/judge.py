@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import sys
 import warnings
 from numbers import Integral, Real
 from pathlib import Path
@@ -27,6 +28,7 @@ from jevkit_runtime import (
     JevFatal,
     Meter,
     Noul,
+    Progress,
     Run,
     estimate_tokens,
     packed_request,
@@ -214,7 +216,11 @@ def judge(candidates: pd.DataFrame, left: pd.DataFrame, right: pd.DataFrame, *, 
 
     async def work() -> None:
         sem = asyncio.Semaphore(concurrency)
-        bar = tqdm(total=len(todo), desc="judging pairs", unit="pair", disable=not progress or not len(todo))
+        # A terminal gets the line the JevKit tools share; a notebook, where that draws nothing, keeps tqdm.
+        live = Progress("jlink", unit="pairs", total=len(todo), err=sys.stderr, show=progress and bool(len(todo)))
+        live.attach(jev)
+        bar = tqdm(total=len(todo), desc="judging pairs", unit="pair",
+                   disable=live.showing or not progress or not len(todo))
         tasks: set[asyncio.Task] = set()
         fatal: list[JevFatal] = []
 
@@ -255,7 +261,9 @@ def judge(candidates: pd.DataFrame, left: pd.DataFrame, right: pd.DataFrame, *, 
             finally:
                 sem.release()
                 bar.update(len(rows))
+                live.advance(len(rows))
 
+        live.start()
         try:
             for rows in _requests(left_ids, todo, per_call):
                 await sem.acquire()
@@ -271,6 +279,7 @@ def judge(candidates: pd.DataFrame, left: pd.DataFrame, right: pd.DataFrame, *, 
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             bar.close()
+            live.close()
             await jev.close()
         if fatal:
             raise fatal[0]

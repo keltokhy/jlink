@@ -14,6 +14,8 @@
   paragraph say so. `calls` and `cached` count requests, which now hold several pairs.
 - `estimate()` returns `requests`; its assumptions name `requests_per_second` and `per_call` in place of
   `pairs_per_second`.
+- In a terminal, judging shows the progress line the JevKit tools share: speed, time left, cost so far
+  and projected, and how far the budget will reach. Notebooks keep their bar. Needs jevkit-runtime 0.4.5.
 - `bench/deepmatcher_pairs.py` runs again: it imported a constant that 0.5.0 removed.
 
 ## 0.5.2

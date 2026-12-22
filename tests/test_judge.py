@@ -336,3 +336,31 @@ def test_rule_style_asked_together_says_which_candidate_is_record_b():
 def test_bad_per_call_is_rejected(per_call):
     with pytest.raises(ValueError, match="per_call.*positive integer"):
         run(pairs(MANY), FakeJev(), per_call=per_call)
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_terminal_gets_the_shared_line_and_anything_else_the_bar(terminal, monkeypatch):
+    import importlib
+    import io
+    import sys
+
+    module, seen = importlib.import_module("jlink.judge"), {}
+
+    class Line(module.Progress):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            seen["line"] = self
+
+    def bar(*args, **kwargs):
+        seen["bar_disabled"] = kwargs["disable"]
+        return real(*args, **kwargs)
+
+    real, stream = module.tqdm, io.StringIO()
+    stream.isatty = lambda: terminal
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(sys, "stderr", stream)
+    monkeypatch.setattr(module, "Progress", Line)
+    monkeypatch.setattr(module, "tqdm", bar)
+    run(pairs(MANY), FakeJev(), per_call=20, progress=True)
+    assert seen["line"].showing is terminal and seen["bar_disabled"] is terminal
+    assert seen["line"].done == seen["line"].total == len(MANY)
