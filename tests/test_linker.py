@@ -68,9 +68,11 @@ def test_merged_report_and_methods():
     merged = result.merged()
     assert len(merged) == 3 and {"name", "firm", "state", "st", "p"} <= set(merged.columns)
     report, methods = result.report(), result.methods()
-    assert "Links: 3 (one-to-one" in report and "Rule: Record A and record B refer to the same firm." in report
+    assert "Links: 3 (one-to-one" in report and "Rule: Two records match when they refer to the same firm." in report
+    assert "up to 20 candidates of one record per request" in report
     assert "Records with no candidate pair: 0 of 4 left, 0 of 5 right" in report
     assert "4 records to 5 records" in methods and "Subsidiaries are different firms." in methods
+    assert "reads one record together with up to 20 of its candidates from the second source" in methods
     assert "one-to-one" not in methods  # prose, not parameter names
 
 
@@ -207,9 +209,14 @@ def test_estimate_measures_the_records_and_accepts_token_input(dedupe):
     assert estimates[1]["dollars"] > 10 * estimates[0]["dollars"]  # long records cost more to judge
     for estimate in estimates:
         assert estimate["assumptions"] | {"tokens_per_pair": None} == {
-            "tokens_per_pair": None, "price_per_million_tokens": 0.042, "pairs_per_second": 200,
+            "tokens_per_pair": None, "price_per_million_tokens": 0.042, "requests_per_second": 200,
+            "per_call": 20,
             "token_basis": "sampled_records", "throughput_basis": "short_records"}
-    assert estimates[1]["assumptions"]["tokens_per_pair"] > 25_000  # two 50,000-character records
+    assert estimates[1]["assumptions"]["tokens_per_pair"] > 12_500  # a 50,000-character candidate, and its share of A
+    alone = jlink.Linker("article", "text", blockers=[jlink.block.exact("group")], per_call=1).estimate(
+        long, *([] if dedupe else [long]))
+    assert alone["requests"] == alone["pairs"] > estimates[1]["requests"]
+    assert alone["assumptions"]["tokens_per_pair"] > 25_000  # two 50,000-character records
     supplied = estimator.estimate(long, *([] if dedupe else [long]), tokens_per_pair=10_000)
     assert supplied["dollars"] == round(supplied["pairs"] * 10_000 * 0.042 / 1e6, 4)
     assert supplied["assumptions"]["tokens_per_pair"] == 10_000
@@ -264,14 +271,30 @@ def test_resume_judges_only_the_unjudged_pairs_and_keeps_the_candidates(tmp_path
         back.resume(LEFT.assign(name=LEFT["name"].str.upper()), RIGHT)
     again = FakeJev(oracle)
     done = back.resume(LEFT, RIGHT, budget=None, cache=False, progress=False, transport=again.transport)
-    assert len(again.bodies) == len(cut.scores) - judged  # already-judged pairs are not sent again
+    assert len(again.pairs) == len(cut.scores) - judged  # already-judged pairs are not sent again
     assert (done.scores["source"] == "jev").all()
     pd.testing.assert_frame_equal(done.scores[["left_id", "right_id", "block", "sim"]],
                                   back.scores[["left_id", "right_id", "block", "sim"]])
     assert set(zip(done.links["left_id"], done.links["right_id"])) == \
         set(zip(full.links["left_id"], full.links["right_id"]))
-    assert done.settings["calls"] == judged + len(again.bodies)
+    assert done.settings["calls"] == cut.settings["calls"] + len(again.bodies)
+    assert done.settings["per_call"] == 20
     assert done.settings["resumes"][0]["pairs"] == len(cut.scores) - judged
     assert done.resume(LEFT, RIGHT, transport=FakeJev(oracle).transport).links.equals(done.links)
     reloaded = jlink.load(done.save(tmp_path / "run"))
     assert reloaded.settings["resumes"] == done.settings["resumes"]
+
+
+def test_a_run_saved_before_grouping_resumes_pair_by_pair(tmp_path):
+    old = linker()
+    old.cache, old.concurrency, old.per_call = False, 1, 1
+    with pytest.warns(UserWarning, match="budget ran out"):
+        cut = old.link(LEFT, RIGHT, left_id="gvkey", right_id="id", progress=False, budget=0.00003,
+                       transport=FakeJev(oracle).transport)
+    assert "per request" not in cut.report() and "following statement is true" in cut.methods()
+    del cut.settings["per_call"]  # as 0.5 wrote it
+    again = FakeJev(oracle)
+    done = jlink.load(cut.save(tmp_path / "run")).resume(
+        LEFT, RIGHT, budget=None, cache=False, progress=False, transport=again.transport)
+    assert again.bodies and all(set(body["questions"]) == {"match"} for body in again.bodies)
+    assert (done.scores["source"] == "jev").all()

@@ -353,7 +353,8 @@ def test_pipeline_paths_follow_contract_with_fake_modules(monkeypatch):
         return candidates
 
     class Linker:
-        def __init__(self, *, entity, definition, on, blockers):
+        def __init__(self, *, entity, definition, on, blockers, per_call):
+            assert per_call == 1  # the published runs judged pairs alone
             assert entity == "firm" and definition == "The same company."
             assert on == ["name"] and blockers == ["blocker"]
 

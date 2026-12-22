@@ -50,8 +50,8 @@ from the local meter. A zero-budget run starts no paid request at all.
 Cost is the API-reported amount when present; otherwise jlink estimates it from input tokens
 using `JEV_PRICE_PER_MTOK` (default `$0.042` per million). Settings retain the unrounded local
 `cost`, the rounded display `dollars`, `cost_sources`, and the estimation rate.
-Cached answers contribute no new cost. `cached` retains its historical meaning: cache hits
-plus identical requests sharing a call already in flight. Per-score `score_origin`
+Cached answers contribute no new cost. `calls` and `cached` count requests, each of which can hold
+several pairs ([judging together](judging-together.md)). `cached` covers cache hits plus identical requests sharing a call already in flight. Per-score `score_origin`
 distinguishes those cases.
 
 Zero-budget runs do not require credentials. If there is no configured key, specify the
@@ -63,7 +63,8 @@ An entirely exact run also needs no key.
 
 Settings with `provenance_version=1` retain:
 
-- The exact question, its `style` (`identity` or `rule`), definition, field mappings, source ID
+- The exact match rule as the model read it (`question`), how many candidates a request could hold
+  (`per_call`; absent means 1), its `style` (`identity` or `rule`), definition, field mappings, source ID
   column names, resolution options, record counts, UTC start/end times, duration, and
   jlink/Python/dependency versions. A one-sided field is saved as `["text", null]` or
   `[null, "neighborhood"]`. Runs saved before `style` existed omit it and read as identity.

@@ -130,7 +130,7 @@ def run(dataset, *, out, model=DEFAULT_MODEL, revision=None, k=10, seed=1729, da
             candidates.to_csv(out / f"{partition}-{name}-candidates.csv", index=False)
         if judge_pairs or live:
             combined = union_candidates(*pools.values())
-            scores, meter = judge(combined, a, b, on=meta["on"], entity=RULES[dataset]["entity"],
+            scores, meter = judge(combined, a, b, on=meta["on"], per_call=1, entity=RULES[dataset]["entity"],
                                   definition=RULES[dataset]["definition"], left_id="id", right_id="id",
                                   budget=max(0, budget - report["new_api_cost_usd"]), concurrency=8,
                                   progress=False, transport=transport, exact_shortcut=False)

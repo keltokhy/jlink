@@ -519,7 +519,7 @@ wheels = [
 
 [[package]]
 name = "jevkit-runtime"
-version = "0.4.2"
+version = "0.4.5"
 source = { editable = "../jevkit-core" }
 dependencies = [
     { name = "httpx" },
@@ -529,11 +529,13 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "httpx", extras = ["http2"], marker = "extra == 'http2'", specifier = ">=0.27" },
+    { name = "pillow", marker = "extra == 'images'", specifier = ">=10" },
 ]
-provides-extras = ["http2"]
+provides-extras = ["http2", "images"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "pillow", specifier = ">=10" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.11" },
 ]
@@ -552,7 +554,7 @@ wheels = [
 
 [[package]]
 name = "jlink"
-version = "0.5.2"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

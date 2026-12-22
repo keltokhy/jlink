@@ -24,8 +24,10 @@ String distance links "Acme Widgets Inc." to "ACME WIDGETS, INC". It does not li
 from its parent. A research assistant can do both, slowly. jlink asks
 [Jev](https://docs.typesafe.ai), a decision model from TypeSafe, the question a research
 assistant would answer: given these two records and this rule, are they the same firm? Jev
-returns a probability in about a fifth of a second for about a thousandth of a cent. In the
-benchmarks below, 171,354 pairs cost $2.95 in total, at about 250 pairs a second. With no
+returns a probability in about a fifth of a second for well under a thousandth of a cent. jlink shows
+it a record beside all of its candidates at once, which in our tests is at least as accurate as asking
+pair by pair, at about a quarter of the cost and a tenth of the requests
+([measured here](https://github.com/keltokhy/jlink/blob/main/docs/judging-together.md)). With no
 labels, jlink beats LinkTransformer's zero-shot models on eleven of twelve standard benchmarks
 and its fine-tuned ones on most of the product data ([below](#against-linktransformer)).
 
@@ -118,7 +120,9 @@ Five public datasets with known matches, run end to end (blocking, judging, reso
 2026-09-18 with Jev 1.13 through OpenRouter. jlink used its default threshold of 0.5 everywhere.
 Nothing was tuned on the answers. Each string baseline, by contrast, was given the single
 threshold that maximizes its F1 on the answers, so the baseline column is an upper bound on
-what that method can do.
+what that method can do. These runs judged every pair alone, which was the only way until 0.5; judging
+a record's candidates together is [as good or better at about a quarter of the cost](https://github.com/keltokhy/jlink/blob/main/docs/judging-together.md).
+Pass `per_call=1` to repeat them as they were.
 
 | Dataset | Records | jlink precision / recall | jlink F1 | Best string baseline F1 | Pairs judged | Cost |
 |---|---:|---:|---:|---:|---:|---:|
@@ -275,8 +279,9 @@ splits). LinkTransformer is GPL-3.0 and runs in its own environment; jlink never
    `jlink.block.initials("name")` pairs "IBM" with "International Business Machines",
    `jlink.block.exact("state")` pairs everything within a state, and
    `jlink.block.window("year", 1)` pairs records whose years differ by at most one.
-2. **Judge.** Each candidate pair goes to Jev with your rule, including equal names: identical
-   text need not identify the same entity. If equal compared fields establish identity in your
+2. **Judge.** Each left record goes to Jev with your rule and up to 20 of its candidates, and every
+   candidate gets its own probability ([why together](https://github.com/keltokhy/jlink/blob/main/docs/judging-together.md); `per_call=1` asks pair by
+   pair). Equal names are judged too: identical text need not identify the same entity. If equal compared fields establish identity in your
    data, explicitly enable `Linker(..., exact_shortcut=True)` to accept complete normalized
    equalities without a call. Likelier pairs are judged first; cached scores remain available
    after the budget runs out.
@@ -295,12 +300,11 @@ linker = jlink.Linker(
     blockers=[jlink.block.ngrams(("conm", "assignee"), k=10), jlink.block.initials(("conm", "assignee"))],
 )
 linker.estimate(compustat, patents, left_id="gvkey", right_id="assignee_id")   # blocking only, no API calls
-# {'left': 4585, 'right': 2488, 'pairs': 45567, 'dollars': ..., 'seconds': 227.8,
+# {'left': 4585, 'right': 2488, 'pairs': 45567, 'dollars': ..., 'requests': ..., 'seconds': ...,
 #  'assumptions': {'tokens_per_pair': ..., 'price_per_million_tokens': 0.042,
-#                  'pairs_per_second': 200, 'token_basis': 'sampled_records',
+#                  'requests_per_second': 200, 'per_call': 20, 'token_basis': 'sampled_records',
 #                  'throughput_basis': 'short_records'}}
-# (tokens_per_pair is measured on a sample of these candidates' own records; the real run on
-#  these data cost $0.62 and took 176 seconds)
+# (tokens_per_pair is measured on a sample of the requests these candidates would make)
 
 result = linker.link(compustat, patents, left_id="gvkey", right_id="assignee_id", budget=2.00)
 strict = result.relink(threshold=0.9, min_margin=0.3)     # no new calls
@@ -527,7 +531,7 @@ standalone source checkout. Existing published versions of this tool are
 unaffected by this source migration.
 
 From the core checkout, `python scripts/dev.py setup`, `check`, and `wheel-check` set up and
-validate all five consumers in separate environments. CI checks out core tag `v0.3.2`. Prompts,
+validate all five consumers in separate environments. CI checks out core tag `v0.4.5`. Prompts,
 question construction, and budget policies remain in this repository; answer identity, the
 answer store, transport, and metering are the runtime's. Runtime 0.2 keys and stores answers
 differently from 0.1, so a cache written by an earlier version is re-asked once after upgrading.

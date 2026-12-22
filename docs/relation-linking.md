@@ -39,7 +39,9 @@ The window pass pairs `published` with `occurred` for blocking only. See
 `Linker`, `jlink.link`, `jlink.judge`, the `link` command, Stata's `style()` and R's `style =`
 all accept the option. Under rule style an empty definition is an error: there would be nothing
 to ask. Under identity style an empty entity is an error, as before. Record A is always the
-left record and record B the right one, so a rule can refer to them by those names.
+left record and record B the right one, so a rule can refer to them by those names. Rule-style pairs
+are judged one to a request unless you set `per_call`: a small test found that Jev confuses the direction
+of a relation more often when it [reads several candidates together](judging-together.md).
 
 The style is part of the question text, and the answer cache is keyed on the model, the state
 and the question. An identity answer therefore never serves a rule-style run on the same
@@ -102,7 +104,7 @@ same entity, lists which source each one-sided field came from, and quotes the p
   address or a date from the text, and it never generates text.
 - `estimate` measures input tokens per pair on a sample of the candidates' own records, with
   the runtime's estimator, and prices them at the provider's list price; long article texts
-  therefore cost more than short names. The time scenario is 200 pairs per second, measured on
+  therefore cost more than short names. The time scenario is 200 requests per second, measured on
   short records. Pass `linker.estimate(left, right, tokens_per_pair=...)` to supply a token
   figure instead. Article throughput has not been measured.
 - Rule style asks whether the supplied relationship holds between the records.

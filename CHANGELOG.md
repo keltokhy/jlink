@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0
+
+- **A record's candidates are judged together.** One request shows a left record beside its rule and up
+  to 20 of its candidates and asks about each. On 400 held-out records from each of six benchmarks F1 was
+  0.012 to 0.043 higher on four and level on two, at about a quarter of the cost and a tenth of the requests
+  ([docs/judging-together.md](docs/judging-together.md)). This is the default for identity questions on a
+  hosted Jev, in `link` and `dedupe`; `per_call=1` or `--per-call 1` judges every pair alone, as before.
+  Rule-style questions and local servers still do.
+- The first identity run after upgrading is asked again, probabilities move a little, and an answer is
+  reused only for the same record with the same candidates. Runs saved earlier resume pair by pair.
+- `settings["per_call"]` and `scores.attrs["per_call"]` record how a run asked; the report and methods
+  paragraph say so. `calls` and `cached` count requests, which now hold several pairs.
+- `estimate()` returns `requests`; its assumptions name `requests_per_second` and `per_call` in place of
+  `pairs_per_second`.
+- In a terminal, judging shows the progress line the JevKit tools share: speed, time left, cost so far
+  and projected, and how far the budget will reach. Notebooks keep their bar. Needs jevkit-runtime 0.4.5.
+- `bench/deepmatcher_pairs.py` runs again: it imported a constant that 0.5.0 removed.
+
 ## 0.5.2
 
 - Needs jevkit-runtime 0.4.2, whose client opens and closes the answer store itself: `judge` left a

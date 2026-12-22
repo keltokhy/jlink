@@ -46,7 +46,7 @@ def env(monkeypatch, tmp_path):
 def linker(style="rule", **kwargs):
     entity = None if style == "rule" else "event"
     return jlink.Linker(entity, ON, RULE, blockers=[jlink.block.exact(("published", "occurred"))],
-                        style=style, **kwargs)
+                        style=style, **({"per_call": 1} | kwargs))  # identity asks as rule does: pair by pair
 
 
 def run(fake=None, style="rule", **kwargs):
@@ -101,7 +101,7 @@ def test_saved_and_quoted_question_is_the_question_that_was_sent(style, tmp_path
         deduped(ARTICLES)
     same = FakeJev(oracle)
     clusters = jlink.dedupe(ARTICLES, entity="article", on="published", definition=RULE, style=style,
-                            blockers=[jlink.block.exact("published")], progress=False,
+                            blockers=[jlink.block.exact("published")], progress=False, per_call=1,
                             transport=same.transport)
     assert {body["questions"]["match"]["instructions"] for body in same.bodies} == {
         clusters.settings["question"]}

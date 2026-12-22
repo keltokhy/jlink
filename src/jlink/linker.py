@@ -21,13 +21,13 @@ from jevkit_runtime import resolve as resolve_backend
 
 from .core import PROVIDERS
 from .fields import ids, parse_on
-from .judge import EXACT_POLICY, judge, pair_tokens, question, validate_budget, validate_question
+from .judge import (EXACT_POLICY, REQUESTS_PER_SECOND, judge, pair_tokens, resolve_per_call, rule_text,
+                    validate_budget, validate_per_call, validate_question)
 from .provenance import blocker_config, frame_fingerprint, input_fingerprints
 from .resolve import resolve
 
 _KEEP = object()  # relink: "leave this setting as it is", distinct from None, which turns the margin off
 HOWS = ("one-to-one", "many-to-one", "one-to-many", "many-to-many")
-PAIRS_PER_SECOND = 200  # measured on OpenRouter with short records in September 2026; only for estimates
 
 
 class Linker:
@@ -42,11 +42,16 @@ class Linker:
     any relation ("the article reports this incident"); ``entity`` is then optional and not part of
     the question. An ``on`` item may be one-sided, ``("text", None)`` or ``(None, "precinct")``: it
     is shown to the judge on that side only and never used to pair columns.
+
+    ``per_call`` is how many candidates of one left record the judge sees together, each getting its
+    own probability. The default, None, is 20 for identity questions on a hosted Jev, where it was
+    measured to be more accurate and cheaper than judging pairs alone, and 1 otherwise.
     """
 
     def __init__(self, entity: str | None = None, on=None, definition: str = "",
                  blockers: list | None = None, *, style: str = "identity", api: str | None = None,
-                 model: str | None = None, concurrency: int = 32, cache=True, exact_shortcut: bool = False):
+                 model: str | None = None, concurrency: int = 32, cache=True, exact_shortcut: bool = False,
+                 per_call: int | None = None):
         self.entity, self.definition, self.on = (entity or "").strip() or None, (definition or "").strip(), on
         validate_question(self.entity, self.definition, style)
         self.style = style
@@ -56,6 +61,8 @@ class Linker:
         if exact_shortcut and any(lc is None or rc is None for _, lc, rc in self.fields):
             raise ValueError("`exact_shortcut` accepts pairs whose fields are all equal, so every `on` field "
                              "must exist on both sides; remove the one-sided fields or the shortcut")
+        validate_per_call(per_call)
+        self.per_call = per_call
         self.blockers = blockers
         self.api, self.model, self.concurrency = api, model, concurrency
         self.cache, self.exact_shortcut = cache, exact_shortcut
@@ -84,14 +91,16 @@ class Linker:
             cands = self.candidates(left, right, left_id=left_id, right_id=right_id)
             sizes, other, other_id = {"left": len(left), "right": len(right)}, right, right_id
         backend = resolve_backend(PROVIDERS, self.api, model=self.model, require_key=False)
-        measured = pair_tokens(cands, left, other, on=self.on, entity=self.entity, definition=self.definition,
-                               style=self.style, left_id=left_id, right_id=other_id, model=backend.model)
+        per_call = resolve_per_call(self.per_call, backend, self.style)
+        measured, requests = pair_tokens(cands, left, other, on=self.on, entity=self.entity,
+                                         definition=self.definition, style=self.style, left_id=left_id, right_id=other_id,
+                                         model=backend.model, per_call=per_call)
         tokens = tokens_per_pair if tokens_per_pair is not None else (measured or 0.0)
         price, pairs = backend.price_per_mtok, len(cands)
         return sizes | {"pairs": pairs, "dollars": round(pairs * tokens * price / 1e6, 4),
-                        "seconds": round(pairs / PAIRS_PER_SECOND, 1),
+                        "requests": requests, "seconds": round(requests / REQUESTS_PER_SECOND, 1),
                         "assumptions": {"tokens_per_pair": round(tokens, 1), "price_per_million_tokens": price,
-                                        "pairs_per_second": PAIRS_PER_SECOND,
+                                        "requests_per_second": REQUESTS_PER_SECOND, "per_call": per_call,
                                         "token_basis": "sampled_records" if tokens_per_pair is None
                                         else "caller_supplied",
                                         "throughput_basis": "short_records"}}
@@ -113,7 +122,8 @@ class Linker:
         scores, meter = judge(cands, left, right, on=self.on, entity=self.entity, definition=self.definition,
                               style=self.style, left_id=left_id, right_id=right_id, api=self.api, model=self.model,
                               concurrency=self.concurrency, budget=budget, cache=self.cache,
-                              exact_shortcut=self.exact_shortcut, progress=progress, transport=transport)
+                              exact_shortcut=self.exact_shortcut, per_call=self.per_call, progress=progress,
+                              transport=transport)
         links = resolve(scores, how=how, threshold=threshold, min_margin=min_margin)
         settings = self._settings(
             {"left_id": left_id, "right_id": right_id, "how": how, "threshold": threshold,
@@ -150,7 +160,8 @@ class Linker:
         scores, meter = judge(cands, frame, frame, on=self.on, entity=self.entity, definition=self.definition,
                               style=self.style, left_id=id, right_id=id, api=self.api, model=self.model,
                               concurrency=self.concurrency, budget=budget, cache=self.cache,
-                              exact_shortcut=self.exact_shortcut, progress=progress, transport=transport)
+                              exact_shortcut=self.exact_shortcut, per_call=self.per_call, progress=progress,
+                              transport=transport)
         clusters = cluster(scores, ids=record_ids, threshold=threshold, linkage=linkage,
                            unproposed=unproposed)
         settings = self._settings(
@@ -165,11 +176,12 @@ class Linker:
                   max_pairs) -> dict:
         """A saved run's settings. `specific` holds IDs, sizes and how pairs became links or clusters."""
         # Quote the question judge() sent. Rebuilding it here is only a fallback for a replaced judge.
-        asked = scores.attrs.get("question") or question(
-            self.entity or "", self.definition, style=self.style).text
+        per_call = scores.attrs.get("per_call", 1)
+        asked = scores.attrs.get("question") or rule_text(
+            self.entity or "", self.definition, style=self.style, per_call=per_call)
         settings = {
             "jlink": __version__, "date": date.today().isoformat(), "entity": self.entity,
-            "definition": self.definition, "question": asked,
+            "definition": self.definition, "question": asked, "per_call": per_call,
             "on": [[lc, rc] for _, lc, rc in self.fields], **specific,
             "blockers": [b.name for b in passes], "blocker_configs": configs,
             "budget": _limit(budget), "model": meter.model,
@@ -202,17 +214,17 @@ class Linker:
 
 
 def link(left: pd.DataFrame, right: pd.DataFrame, *, entity: str | None = None, on, definition: str = "",
-         blockers=None, style: str = "identity", exact_shortcut: bool = False, **kwargs) -> "Result":
+         blockers=None, style: str = "identity", exact_shortcut: bool = False, per_call: int | None = None, **kwargs) -> "Result":
     """One call for the common case. Keyword arguments are those of `Linker.link`."""
     return Linker(entity, on, definition, blockers, style=style,
-                  exact_shortcut=exact_shortcut).link(left, right, **kwargs)
+                  exact_shortcut=exact_shortcut, per_call=per_call).link(left, right, **kwargs)
 
 
 def dedupe(frame: pd.DataFrame, *, entity: str | None = None, on, definition: str = "", blockers=None,
-           style: str = "identity", exact_shortcut: bool = False, **kwargs) -> "DedupeResult":
+           style: str = "identity", exact_shortcut: bool = False, per_call: int | None = None, **kwargs) -> "DedupeResult":
     """Find the records in one table that match each other. Keyword arguments are those of `Linker.dedupe`."""
     return Linker(entity, on, definition, blockers, style=style,
-                  exact_shortcut=exact_shortcut).dedupe(frame, **kwargs)
+                  exact_shortcut=exact_shortcut, per_call=per_call).dedupe(frame, **kwargs)
 
 
 @dataclass
@@ -266,7 +278,8 @@ class Result:
                     raise ValueError(f"the {side} table differs from the one this run was made from (its IDs "
                                      "or compared fields changed); pass the original table")
         style = s.get("style", "identity")
-        if question(s["entity"] or "", s["definition"], style=style).text != s["question"]:
+        per_call = s.get("per_call", 1)  # runs saved before 0.6 judged every pair alone
+        if rule_text(s["entity"] or "", s["definition"], style=style, per_call=per_call) != s["question"]:
             raise ValueError("this jlink version would word the question differently from the saved run, "
                              "so resuming would mix two questions; run `link` again instead")
         todo = self.scores["source"].isin(["unjudged", "error"]).to_numpy()
@@ -278,7 +291,7 @@ class Result:
         fresh, meter = judge(self.scores.loc[todo, ["left_id", "right_id", "block", "sim"]], left, right, on=on,
                              entity=s["entity"], definition=s["definition"], style=style,
                              left_id=s["left_id"], right_id=s["right_id"], api=api, model=model,
-                             concurrency=concurrency, budget=budget, cache=cache, progress=progress,
+                             concurrency=concurrency, budget=budget, cache=cache, per_call=per_call, progress=progress,
                              transport=transport)
         scores = self.scores.copy()
         for column in ("p", "answered_at", "source", "error", "model", "provider", "score_origin"):
@@ -349,7 +362,7 @@ class Result:
             _unproposed(s["n_left"], sc["left_id"], s["n_right"], sc["right_id"]),
             "Judged: " + ", ".join(f"{by_source.get(k, 0):,} {label}" for k, label in (
                 ("jev", "by Jev"), ("exact", "identical after normalization"), ("error", "failed"),
-                ("unjudged", "left unjudged by the budget")) if by_source.get(k, 0)),
+                ("unjudged", "left unjudged by the budget")) if by_source.get(k, 0)) + _together(s),
             f"Links: {len(self.links):,} ({s['how']}, p >= {s['threshold']:g}"
             + (f", margin >= {s['min_margin']:g}" if s["min_margin"] is not None else "") + ")",
         ]
@@ -377,6 +390,9 @@ class Result:
             asked = "returns a probability that the pair satisfies the rule, put to the model as"
         else:
             relation, asked = "", "returns a probability that the following statement is true"
+        seen = f"sees {shown} and {asked}: \"{s['question']}\" "
+        if s.get("per_call", 1) > 1:
+            seen = _seen_together(s, fields_, "the second source")
         judged, exact = int((sc["source"] == "jev").sum()), int((sc["source"] == "exact").sum())
         rules = {"one-to-one": "We then chose the set of links with the highest total probability such that no "
                                "record is linked twice",
@@ -399,7 +415,7 @@ class Result:
             f"{len(sc):,} pairs. "
             + exact_text
             + f"The {judged:,} model-scored pairs used Jev ({_model_description(s)}) "
-            f"(TypeSafe), which sees {shown} and {asked}: \"{s['question']}\" "
+            f"(TypeSafe), which {seen}"
             f"{rules[s['how']]}, among pairs with probability of at least {s['threshold']:g}"
             + (f", and dropped links whose probability exceeded that of the best competing pair by less than "
                f"{s['min_margin']:g}" if s["min_margin"] is not None else "")
@@ -537,7 +553,7 @@ class DedupeResult:
             f"({'; '.join(f'{k}: {v:,}' for k, v in by_block.items())})",
             "Judged: " + ", ".join(f"{by_source.get(k, 0):,} {label}" for k, label in (
                 ("jev", "by Jev"), ("exact", "identical after normalization"), ("error", "failed"),
-                ("unjudged", "left unjudged by the budget")) if by_source.get(k, 0)),
+                ("unjudged", "left unjudged by the budget")) if by_source.get(k, 0)) + _together(s),
             f"Clusters: {int((sizes > 1).sum()):,} of two or more records, holding "
             f"{int(sizes[sizes > 1].sum()):,} records; {int((sizes == 1).sum()):,} records alone "
             f"({s['linkage']} linkage: {rule} >= {s['threshold']:g})",
@@ -564,6 +580,10 @@ class DedupeResult:
         else:
             aim = f"that refer to the same {s['entity']}"
             asked = "returns a probability that the following statement is true"
+        seen = (f"sees the compared fields ({fields_}) of both records, the record from the earlier row presented "
+                f"first, and {asked}: \"{s['question']}\" Each pair was judged once, in that order. ")
+        if s.get("per_call", 1) > 1:
+            seen = _seen_together(s, fields_, "later rows") + "Each pair was judged once. "
         if s["linkage"] == "average":
             counted = ("The mean was taken over every pair of records between the two groups: a pair that "
                        "blocking never proposed counted as zero, and a candidate pair that was never judged "
@@ -587,9 +607,7 @@ class DedupeResult:
             f"no record was paired with itself and each unordered pair was kept once, which produced "
             f"{len(sc):,} pairs. "
             + exact_text
-            + f"The {judged:,} model-scored pairs used Jev ({_model_description(s)}) (TypeSafe), which sees the "
-            f"compared fields ({fields_}) of both records, the record from the earlier row presented first, "
-            f"and {asked}: \"{s['question']}\" Each pair was judged once, in that order. "
+            + f"The {judged:,} model-scored pairs used Jev ({_model_description(s)}) (TypeSafe), which {seen}"
             f"{grouping}. This yielded {int((sizes > 1).sum()):,} groups of two or more records, holding "
             f"{int(sizes[sizes > 1].sum()):,} of the {s['n_records']:,} records. "
             "The model's probabilities are stored with the replication files, so these groups can be reproduced "
@@ -677,6 +695,18 @@ def _id_kind(ids_: pd.Series) -> str:
     if pd.api.types.is_integer_dtype(ids_):
         return "int"
     return "float" if pd.api.types.is_float_dtype(ids_) else "str"
+
+
+def _together(settings: dict) -> str:
+    n = settings.get("per_call", 1)
+    return f"; up to {n} candidates of one record per request" if n > 1 else ""
+
+
+def _seen_together(settings: dict, fields_: str, source: str) -> str:
+    """The methods sentence for a run that judged a record's candidates side by side."""
+    return (f"reads one record together with up to {settings['per_call']} of its candidates from {source} "
+            f"(compared fields: {fields_}) and returns, for each candidate separately, a probability that the pair "
+            f"matches under this rule: \"{settings['question']}\" ")
 
 
 def _unproposed(n_left: int, left_ids: pd.Series, n_right: int, right_ids: pd.Series) -> str:

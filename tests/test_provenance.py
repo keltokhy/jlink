@@ -39,7 +39,7 @@ def isolated_environment(monkeypatch, tmp_path):
 def run(*, left=None, fake=None, **kwargs):
     left = pd.DataFrame({"name": ["Alpha", "Beta"]}, index=["NA", "001"]) if left is None else left
     right = pd.DataFrame({"name": ["Alpha LLC", "Beta Corp"]}, index=["NULL", "002"])
-    linker = jlink.Linker("firm", "name", api="openrouter", model="jev-alias", exact_shortcut=False,
+    linker = jlink.Linker("firm", "name", api="openrouter", model="jev-alias", exact_shortcut=False, per_call=1,
                          blockers=[jlink.block.ngrams("name", k=2, min_sim=0)])
     return linker.link(left, right, progress=False, transport=(fake or ResolvedJev()).transport, **kwargs)
 

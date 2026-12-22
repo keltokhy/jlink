@@ -280,7 +280,7 @@ def run(fake=None, **kwargs):
 
 def test_each_unordered_pair_is_asked_once_with_the_earlier_row_as_record_a():
     result, fake = run()
-    asked = [(body["state"]["record_a"]["name"], body["state"]["record_b"]["name"]) for body in fake.bodies]
+    asked = [(a["name"], b["name"]) for a, b in fake.pairs]
     assert len(asked) == len(result.scores) == 7
     assert len(set(map(frozenset, zip(result.scores.left_id, result.scores.right_id)))) == 7
     names, rows = FIRMS.set_index("rid").name, {rid: i for i, rid in enumerate(FIRMS.rid)}
@@ -302,7 +302,7 @@ def test_reclustering_from_saved_scores_makes_no_calls(tmp_path):
         (state["record_a"]["name"], state["record_b"]["name"]), oracle(state, asked)))
     result, _ = run(fake, blockers=[block.ngrams("name", k=7, min_sim=0)])
     calls = len(fake.bodies)
-    assert calls == len(result.scores) == 21 and result.meter.calls == calls
+    assert len(fake.pairs) == len(result.scores) == 21 and result.meter.calls == calls == 6  # one per earlier row
     assert partition(result.clusters) == {frozenset(group) for group in SAME} | {frozenset({"r6"})}
     back = jlink.load(result.save(tmp_path / "run"))
     assert isinstance(back, jlink.DedupeResult) and back.settings == result.settings
@@ -357,10 +357,11 @@ def test_settings_report_methods_and_cached_rerun(tmp_path):
     assert "unordered pairs, earlier row as record A" in report
     assert "We searched 7 records for groups of records that refer to the same firm" in methods
     assert "each unordered pair was kept once" in methods and "Each pair was judged once" in methods
-    assert "the record from the earlier row presented first" in methods
+    assert "reads one record together with up to 20 of its candidates from later rows" in methods
+    assert "up to 20 candidates of one record per request" in report
     assert "2 groups of two or more records, holding 6 of the 7 records" in methods
     again, quiet = run(budget=0)
-    assert not quiet.bodies and again.meter.cached == len(result.scores)
+    assert not quiet.bodies and again.meter.cached == len(fake.bodies)
     pd.testing.assert_frame_equal(again.clusters, result.clusters)
 
 
@@ -369,7 +370,7 @@ def test_presentation_order_follows_row_order_and_is_part_of_the_cached_question
     asked = FakeJev(oracle)
     first = jlink.dedupe(distinct, entity="firm", on="name", id="rid", progress=False,
                          transport=asked.transport)
-    assert len(asked.bodies) == len(first.scores) == 4
+    assert len(asked.pairs) == len(first.scores) == 4
     # The same table again is answered from the cache.
     again = FakeJev(oracle)
     jlink.dedupe(distinct, entity="firm", on="name", id="rid", progress=False, transport=again.transport)
@@ -378,9 +379,8 @@ def test_presentation_order_follows_row_order_and_is_part_of_the_cached_question
     flipped, swapped = distinct.iloc[::-1].reset_index(drop=True), FakeJev(oracle)
     second = jlink.dedupe(flipped, entity="firm", on="name", id="rid", progress=False,
                           transport=swapped.transport)
-    assert len(swapped.bodies) == 4
-    assert {(b["state"]["record_b"]["name"], b["state"]["record_a"]["name"]) for b in swapped.bodies} == {
-        (b["state"]["record_a"]["name"], b["state"]["record_b"]["name"]) for b in asked.bodies}
+    assert len(swapped.pairs) == 4
+    assert {(b["name"], a["name"]) for a, b in swapped.pairs} == {(a["name"], b["name"]) for a, b in asked.pairs}
     # This fake answers both orders alike, so the clusters agree; nothing here measures whether Jev does.
     assert partition(second.clusters) == partition(first.clusters)
 
@@ -498,7 +498,7 @@ def test_cli_round_trip_dedupe_cluster_audit_evaluate(tmp_path, monkeypatch, cap
     captured = capsys.readouterr()
     assert captured.out == "" and "2 clusters of two or more records, holding 6" in captured.err
     calls = len(fake.bodies)
-    assert calls == len(pd.read_csv(scores)) > 0
+    assert len(fake.pairs) == len(pd.read_csv(scores)) > 0
     saved = pd.read_csv(clusters, dtype=str)
     assert saved.columns.tolist() == ["id", "cluster_id", "cluster_size"]
     assert saved.id.tolist() == ["001", "002", "003", "004", "005", "006", "007"]  # leading zeros survive
@@ -586,7 +586,7 @@ def test_saved_dedupe_preserves_ids_scores_and_reclustering_exactly(tmp_path, re
         options = dict(linkage=linkage, unproposed=unproposed, threshold=threshold)
         pd.testing.assert_frame_equal(back.recluster(**options).clusters,
                                       result.recluster(**options).clusters, check_exact=True)
-    assert len(fake.bodies) == 3  # saving, loading and reclustering never judge again
+    assert len(fake.pairs) == 3  # saving, loading and reclustering never judge again
 
 
 @pytest.mark.parametrize("record_ids", [[1, 2, 2**53 + 1, 4],
@@ -620,7 +620,7 @@ def test_cli_dedupe_save_then_cluster_preserves_exact_scores_and_ids(tmp_path, m
     columns = ["left_id", "right_id", "p", "sim", "answered_at"]
     pd.testing.assert_frame_equal(back.scores[columns], result.scores[columns], check_exact=True)
     pd.testing.assert_frame_equal(back.clusters, result.clusters, check_exact=True)
-    assert len(fake.bodies) == 3
+    assert len(fake.pairs) == 3
     for linkage in ("average", "components"):
         for policy in ("nonmatch", "ignore"):
             output, links = tmp_path / "again.parquet", tmp_path / "links.parquet"
@@ -630,7 +630,7 @@ def test_cli_dedupe_save_then_cluster_preserves_exact_scores_and_ids(tmp_path, m
             pd.testing.assert_frame_equal(pd.read_parquet(output), expected.clusters, check_exact=True)
             pd.testing.assert_frame_equal(pd.read_parquet(links)[["left_id", "right_id", "p"]],
                                           expected.links[["left_id", "right_id", "p"]], check_exact=True)
-    assert len(fake.bodies) == 3
+    assert len(fake.pairs) == 3
 
 
 def test_cli_cluster_preserves_probability_threshold_and_missing_values(tmp_path):

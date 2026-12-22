@@ -54,10 +54,11 @@ direction a pass proposed. Tables keep the column names `left_id` and `right_id`
 
 ### Presentation order
 
-The judge sees the earlier row as record A and the later row as record B, once. jlink has
+The judge sees the earlier row as record A and the later row as record B, once. Identity questions show
+an earlier row beside up to 20 later candidates ([judging together](judging-together.md)). jlink has
 **not measured** whether Jev answers (A, B) and (B, A) alike. What the code does establish:
 
-- The answer cache is keyed on the state, which names `record_a` and `record_b`. The reverse
+- The answer cache is keyed on the state, which says which record is which. The reverse
   presentation is a different question to the cache. Sorting the table differently therefore
   asks, and pays for, pairs that an earlier run already judged the other way round.
 - Settings record `pair_order: "earlier_row_is_record_a_v1"`, and `methods()` says that each
