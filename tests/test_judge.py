@@ -30,7 +30,8 @@ def env(monkeypatch, tmp_path):
 
 
 def run(cands, fake, **kw):
-    kw = {"on": ON, "entity": "firm", "left_id": "gvkey", "right_id": "id", "progress": False} | kw
+    """Pairs judged alone unless a test says otherwise; requests holding several are tested at the end."""
+    kw = {"on": ON, "entity": "firm", "left_id": "gvkey", "right_id": "id", "progress": False, "per_call": 1} | kw
     return judge(cands, LEFT, RIGHT, transport=fake.transport, **kw)
 
 
@@ -228,7 +229,8 @@ def test_the_first_request_learns_the_price_alone_so_a_dear_price_costs_one_call
     cands = pairs([("a1", 10, 0.9), ("a1", 11, 0.8), ("a3", 12, 0.7), ("a3", 10, 0.6)])
     with pytest.warns(UserWarning, match="budget ran out"):
         scores, meter = judge(cands, LEFT, RIGHT, on=ON, entity="firm", left_id="gvkey", right_id="id",
-                              budget=0.001, concurrency=2, progress=False, transport=httpx.MockTransport(handler))
+                              budget=0.001, concurrency=2, progress=False, per_call=1,
+                              transport=httpx.MockTransport(handler))
     assert meter.calls == 1 and meter.cost == 0.02
     assert scores["source"].tolist() == ["jev", "unjudged", "unjudged", "unjudged"]
 
@@ -245,3 +247,92 @@ def test_zero_budget_can_read_cache_without_credentials(monkeypatch):
 def test_bad_concurrency_fails_instead_of_hanging(concurrency):
     with pytest.raises(ValueError, match="concurrency.*positive integer"):
         run(pairs([("a1", 10, 0.1)]), FakeJev(), concurrency=concurrency)
+
+
+# Several candidates of one left record in one request
+
+MANY = [("a1", 10, 0.3), ("a1", 11, 0.9), ("a1", 12, 0.1), ("a3", 12, 0.6), ("a3", 10, 0.2)]
+
+
+def test_candidates_of_one_record_share_a_request_with_the_rule_beside_them():
+    fake = FakeJev(lambda state, q: state["record_b"]["year"] / 10_000)
+    scores, meter = run(pairs(MANY), fake, per_call=None, definition="Subsidiaries are different firms.", concurrency=1)
+    assert len(fake.bodies) == meter.calls == 2 and scores.attrs["per_call"] == 20
+    # The record with the likeliest pair goes first, its candidates from most to least similar.
+    rule = "Two records match when they refer to the same firm. Subsidiaries are different firms."
+    assert fake.bodies[0]["state"] == {
+        "context": {"match_rule": rule, "record_a": {"name": "International Business Machines", "year": 1985}},
+        "items": {"b0": {"name": "ACME WIDGETS, INC", "year": 1990}, "b1": {"name": "IBM Corp", "year": 1985},
+                  "b2": {"name": "Omega Partners", "year": 2001}}}
+    assert fake.bodies[0]["questions"]["b1.match"]["instructions"] == "Record A and record b1 match under the match rule."
+    assert scores.attrs["question"] == rule
+    # Each probability lands on its own pair, in the order the candidates came in.
+    assert scores["p"].tolist() == [0.1985, 0.1990, 0.2001, 0.2001, 0.1985]
+    assert scores["source"].eq("jev").all() and scores["score_origin"].eq("api").all()
+
+
+def test_per_call_caps_a_request_and_spends_on_the_likeliest_pairs_first():
+    fake = FakeJev()
+    run(pairs(MANY), fake, per_call=2, concurrency=1)
+    assert [[b["name"].split()[0] for b in body["state"]["items"].values()] for body in fake.bodies] == [
+        ["ACME", "IBM"], ["Omega", "IBM"], ["Omega"]]
+    fake = FakeJev(cost=0.01)
+    with pytest.warns(UserWarning, match="budget ran out"):
+        scores, _ = run(pairs(MANY), fake, per_call=2, concurrency=1, budget=0.01, cache=False)
+    assert scores["source"].tolist() == ["jev", "jev", "unjudged", "unjudged", "unjudged"]
+
+
+def test_grouped_answers_are_reused_only_for_the_same_request():
+    run(pairs(MANY), FakeJev(), per_call=20)
+    fake = FakeJev()
+    scores, meter = run(pairs(MANY), fake, per_call=20, budget=0)
+    assert not fake.bodies and meter.cached == 2 and scores["score_origin"].eq("cache").all()
+    # One candidate fewer for a1 is another request; a3's is unchanged and free.
+    run(pairs(MANY[1:]), fake, per_call=20)
+    assert len(fake.bodies) == 1 and len(fake.pairs) == 2
+
+
+def test_a_failed_request_fails_only_its_own_pairs():
+    import httpx
+
+    class Flaky(FakeJev):
+        def __call__(self, request):
+            if b"Zeta" in request.content:
+                return httpx.Response(422, json={"detail": [{"msg": "state too large"}]})
+            return super().__call__(request)
+
+    with pytest.warns(UserWarning, match="2 pairs failed"):
+        scores, _ = run(pairs(MANY), Flaky(), per_call=20)
+    assert scores["source"].tolist() == ["jev"] * 3 + ["error"] * 2
+    assert scores.loc[3:, "error"].str.contains("state too large").all()
+
+
+def test_a_request_too_large_for_the_provider_is_split():
+    right = RIGHT.assign(firm=[letter * 40_000 for letter in "xyz"])  # 32k-token reads hold two, not three
+    fake = FakeJev()
+    scores, _ = judge(pairs(MANY[:3]), LEFT, right, on=ON, entity="firm", left_id="gvkey", right_id="id",
+                      progress=False, transport=fake.transport)
+    assert len(fake.bodies) > 1 and len(fake.pairs) == 3 and scores["p"].notna().all()
+
+
+@pytest.mark.parametrize("api, style, expected", [
+    ("openrouter", "identity", 20), ("openrouter", "rule", 1),  # relations can depend on which record is A
+    ("diffusiongemma", "identity", 1), ("laya", "identity", 1)])
+def test_default_per_call_depends_on_the_question_and_the_server(api, style, expected):
+    scores, _ = run(pairs(MANY), FakeJev(), api=api, style=style, definition="Same firm.", per_call=None)
+    assert scores.attrs["per_call"] == expected
+
+
+def test_rule_style_asked_together_says_which_candidate_is_record_b():
+    fake = FakeJev()
+    scores, _ = run(pairs(MANY), fake, style="rule", definition="Record B owns record A.", per_call=5)
+    assert scores.attrs["question"] == ("Record A and record B match when they satisfy the following rule. "
+                                        "Record B owns record A.")
+    assert fake.bodies[0]["questions"]["b0.match"]["instructions"] == (
+        "With record b0 as record B, record A and record B match under the match rule.")
+
+
+@pytest.mark.parametrize("per_call", [0, -1, True, 1.5, "20"])
+def test_bad_per_call_is_rejected(per_call):
+    with pytest.raises(ValueError, match="per_call.*positive integer"):
+        run(pairs(MANY), FakeJev(), per_call=per_call)

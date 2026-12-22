@@ -27,10 +27,10 @@ def downstream(monkeypatch):
 
     class Linker:
         def __init__(self, *, entity, definition, on, blockers, style="identity", api=None, model=None,
-                     cache=True, concurrency=32, exact_shortcut=False):
+                     cache=True, concurrency=32, exact_shortcut=False, per_call=None):
             calls.constructor = dict(entity=entity, definition=definition, on=on, blockers=blockers,
                                      api=api, model=model, cache=cache, concurrency=concurrency,
-                                     exact_shortcut=exact_shortcut)
+                                     exact_shortcut=exact_shortcut, per_call=per_call)
             calls.style = style
 
         def link(self, left, right, *, left_id=None, right_id=None, how="one-to-one", threshold=0.5,
@@ -122,7 +122,8 @@ def test_stdout_and_summary(downstream, inputs, capsys):
     assert captured.out.startswith("left_id,right_id,") and "00123,00007" in captured.out
     assert "2 left records, 2 right records; 2 candidate pairs; 1 links; 2 calls; $0.0010" in captured.err
     assert downstream.constructor == dict(entity="firm", definition="", on=["name"], blockers=None,
-                                          api=None, model=None, cache=True, concurrency=32, exact_shortcut=False)
+                                          api=None, model=None, cache=True, concurrency=32, exact_shortcut=False,
+                                          per_call=None)
     assert downstream.link["left"].id.tolist() == ["00123", "00456"]
 
 
@@ -132,7 +133,7 @@ def test_link_all_options_and_files(downstream, inputs, tmp_path, capsys):
     args = link_args(inputs) + ["--on", "city=town", "--define", 'Same firm, including "Inc."',
                                 "--how", "many-to-one", "--threshold", "0.8", "--min-margin", "-0.2",
                                 "--budget", "0", "--api", "openrouter", "--model", "fake/jev",
-                                "--no-cache", "-j", "4", "-o", str(output), "--scores", str(scores),
+                                "--no-cache", "-j", "4", "--per-call", "7", "-o", str(output), "--scores", str(scores),
                                 "--report", str(report)]
     for rule in rules:
         args.extend(["--block", rule])
@@ -149,7 +150,7 @@ def test_link_all_options_and_files(downstream, inputs, tmp_path, capsys):
     for key, value in dict(how="many-to-one", threshold=0.8, min_margin=-0.2).items():
         assert downstream.link[key] == value
     assert downstream.link["budget"].limit == 0  # a runtime Budget: 0 answers from the cache only
-    for key, value in dict(api="openrouter", model="fake/jev", cache=False, concurrency=4).items():
+    for key, value in dict(api="openrouter", model="fake/jev", cache=False, concurrency=4, per_call=7).items():
         assert downstream.constructor[key] == value
 
 
@@ -200,7 +201,7 @@ def test_parser_errors(args, expected, capsys):
 
 
 @pytest.mark.parametrize("option,value", [("--threshold", "nan"), ("--threshold", "1.1"),
-    ("--budget", "-1"), ("--budget", "inf"), ("--min-margin", "2"), ("-j", "1.2"), ("--how", "random")])
+    ("--budget", "-1"), ("--budget", "inf"), ("--min-margin", "2"), ("-j", "1.2"), ("--per-call", "0"), ("--how", "random")])
 def test_invalid_values(inputs, option, value, capsys):
     assert_error(link_args(inputs) + [option, value], capsys, option)
 
@@ -257,7 +258,7 @@ def test_estimate_never_constructs_linker(downstream, inputs, capsys):
     command.cli(["estimate", *inputs, "--on", "name", "--left-id", "id", "--right-id", "rid"])
     captured = capsys.readouterr()
     assert "2 candidate pairs" in captured.out and "Judging cost scenario: $0.0000" in captured.out
-    assert "200 pairs/second" in captured.out and "No API calls" in captured.out
+    assert "at 200 a second" in captured.out and "No API calls" in captured.out
     assert not hasattr(downstream, "constructor")
 
 
@@ -422,8 +423,11 @@ def test_installed_entrypoints(program):
 
 
 def test_cli_estimate_names_the_short_record_scenario(downstream, inputs, capsys):
-    command.cli(["estimate", *map(str, inputs), "--on", "name"])
+    command.cli(["estimate", *map(str, inputs), "--on", "name", "--left-id", "id", "--right-id", "rid"])
     output = capsys.readouterr().out
     assert "Judging cost scenario:" in output and "Judging time scenario:" in output
     assert "input tokens per pair (the runtime's estimate over a sample of these records)" in output
-    assert "No API calls" in output
+    assert "requests of up to 20 candidates" in output and "No API calls" in output
+    command.cli(["estimate", *map(str, inputs), "--on", "name", "--left-id", "id", "--right-id", "rid",
+                 "--per-call", "1"])
+    assert "2 requests of up to 1 candidate at" in capsys.readouterr().out

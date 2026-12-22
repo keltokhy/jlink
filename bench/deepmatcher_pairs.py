@@ -22,7 +22,7 @@ if __package__ in (None, ""):
 from bench.data import DATA, ROOT
 from bench.evaluation import digest
 from bench.heldout import file_hash, write_json
-from jlink.core import PRICE_PER_MTOK
+from jevkit_runtime import DEFAULT_PRICE_PER_MTOK as PRICE_PER_MTOK
 from jlink.judge import _records, judge, question, validate_budget
 
 CONFIG = ROOT / "configs" / "deepmatcher.json"
@@ -62,7 +62,7 @@ def estimate(config: dict, data_dir: Path) -> dict:
         left, right, pairs, fields, _ = load(config, dataset, data_dir)
         ask = question(dataset["entity"], definition(config, dataset))
         a, b = (_records(frame, frame.id, [(c, c) for c in fields]).record for frame in (left, right))
-        size = sum(len(json.dumps({"record_a": x, "record_b": y, "q": ask}, ensure_ascii=False).encode())
+        size = sum(len(json.dumps({"record_a": x, "record_b": y, "q": ask.body()}, ensure_ascii=False).encode())
                    for x, y in zip(a, b))
         tokens = size / 4 + OVERHEAD_TOKENS * len(pairs)
         rows[dataset["name"]] = {"pairs": len(pairs), "positives": int(pairs.label.sum()),
@@ -106,7 +106,7 @@ def run(*, out: Path, data_dir: Path, budget: float, only: list[str] | None = No
         if remaining <= 0:
             break
         left, right, pairs, fields, path = load(config, dataset, data_dir)
-        scores, meter = judge(pairs, left, right, on=fields, entity=dataset["entity"],
+        scores, meter = judge(pairs, left, right, on=fields, per_call=1, entity=dataset["entity"],
                               definition=definition(config, dataset), left_id="id", right_id="id",
                               api=settings["api"], model=settings["model"], budget=remaining,
                               exact_shortcut=settings["exact_shortcut"], progress=False)

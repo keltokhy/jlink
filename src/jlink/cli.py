@@ -168,6 +168,13 @@ def _add_judging(parser: argparse.ArgumentParser) -> None:
                              "when those fields establish identity (default: judge equal text too)")
     parser.add_argument("-j", type=_positive, default=32, dest="concurrency", metavar="N",
                         help="maximum simultaneous API requests (default: 32)")
+    _add_per_call(parser)
+
+
+def _add_per_call(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--per-call", type=_positive, default=None, metavar="N",
+                        help="candidates of one left record judged together in a request; 1 judges every pair "
+                             "alone (default: 20 for identity questions on a hosted Jev, otherwise 1)")
 
 
 def _add_pair_inputs(parser: argparse.ArgumentParser) -> None:
@@ -298,6 +305,7 @@ def _parser() -> argparse.ArgumentParser:
         epilog="Example: jev-link estimate firms.dta registry.dta --on name --block ngrams:name:10",
     )
     _add_pair_inputs(estimate)
+    _add_per_call(estimate)
     estimate.set_defaults(run=_estimate)
     audit = sub.add_parser(
         "audit", help="draw a sample of scored pairs for hand checking",
@@ -436,7 +444,7 @@ def _link(args: argparse.Namespace) -> None:
 
     linker = Linker(entity=args.entity, definition=args.definition, on=on, blockers=blockers,
                     style=args.style, api=args.api, model=args.model, cache=not args.no_cache,
-                    concurrency=args.concurrency, exact_shortcut=args.exact_shortcut)
+                    concurrency=args.concurrency, exact_shortcut=args.exact_shortcut, per_call=args.per_call)
     result = linker.link(left, right, left_id=args.left_id, right_id=args.right_id, how=args.how,
                          threshold=args.threshold, min_margin=args.min_margin, budget=_budget(args),
                          progress=sys.stderr.isatty())  # no progress bar in Stata logs, R output or pipes
@@ -486,23 +494,28 @@ def _estimate(args: argparse.Namespace) -> None:
                     _pair_price(pairs, left, right, on, args.left_id, args.right_id, args))
 
 
-def _pair_price(pairs, left, right, on, left_id, right_id, args) -> tuple[float, float]:
-    """The runtime's token estimate for a pair of these records, and the provider's list price."""
+def _pair_price(pairs, left, right, on, left_id, right_id, args) -> tuple[float, int, int, float]:
+    """Tokens per pair by the runtime's estimate, requests, pairs per request at most, and the list price."""
     from jevkit_runtime import resolve as resolve_backend
 
-    from .judge import pair_tokens
+    from .judge import pair_tokens, resolve_per_call
 
     backend = resolve_backend(PROVIDERS, getattr(args, "api", None), model=getattr(args, "model", None),
                               require_key=False)
-    tokens = pair_tokens(pairs, left, right, on=on, entity=getattr(args, "entity", None) or "record",
-                         definition=getattr(args, "definition", "") or "", style=getattr(args, "style", "identity"),
-                         left_id=left_id, right_id=right_id, model=backend.model)
-    return tokens or 0.0, backend.price_per_mtok
+    style = getattr(args, "style", "identity")
+    per_call = resolve_per_call(args.per_call, backend, style)
+    tokens, requests = pair_tokens(
+        pairs, left, right, on=on, entity=getattr(args, "entity", None) or "record",
+        definition=getattr(args, "definition", "") or "", style=style, left_id=left_id, right_id=right_id,
+        model=backend.model, per_call=per_call)
+    return tokens or 0.0, requests, per_call, backend.price_per_mtok
 
 
-def _print_estimate(pairs: pd.DataFrame, sizes: str, price: tuple[float, float]) -> None:
+def _print_estimate(pairs: pd.DataFrame, sizes: str, price: tuple[float, int, int, float]) -> None:
+    from .judge import REQUESTS_PER_SECOND
+
     n = len(pairs)
-    tokens, per_million = price
+    tokens, requests, per_call, per_million = price
     for item in pairs.attrs.get("blocking", {}).get("passes", []):
         lost = item.get("dropped_values")
         counts = lost and {side: lost[side]["missing"] + lost[side]["unparseable"]
@@ -512,9 +525,10 @@ def _print_estimate(pairs: pd.DataFrame, sizes: str, price: tuple[float, float])
                   f"missing or unreadable value and cannot pair in this pass")
     print(f"{sizes}; {n:,} candidate pairs\n"
           f"Judging cost scenario: ${n * tokens * per_million / 1_000_000:.6f}\n"
-          f"Judging time scenario: {n / 200:.1f} seconds\n"
+          f"Judging time scenario: {requests / REQUESTS_PER_SECOND:.1f} seconds\n"
           f"Assumes {tokens:,.0f} input tokens per pair (the runtime's estimate over a sample of these "
-          f"records) at ${per_million:g} per million, and 200 pairs/second (short records). "
+          f"records) at ${per_million:g} per million, and {requests:,} requests of up to {per_call} "
+          f"candidate{'s' if per_call > 1 else ''} at {REQUESTS_PER_SECOND} a second (short records). "
           "Actual cost and time depend on caching, exact matches and the provider. No API calls.")
 
 
@@ -548,7 +562,7 @@ def _dedupe(args: argparse.Namespace) -> None:
 
     linker = Linker(entity=args.entity, definition=args.definition, on=on, blockers=blockers,
                     style=args.style, api=args.api, model=args.model, cache=not args.no_cache,
-                    concurrency=args.concurrency, exact_shortcut=args.exact_shortcut)
+                    concurrency=args.concurrency, exact_shortcut=args.exact_shortcut, per_call=args.per_call)
     result = linker.dedupe(frame, id=args.id, threshold=args.threshold, linkage=args.linkage,
                            unproposed=args.unproposed, budget=_budget(args), progress=sys.stderr.isatty())
     _write_clusters(result.clusters, result.links, args)

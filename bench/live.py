@@ -149,6 +149,9 @@ def main() -> None:
     ap.add_argument("--definition", help="override the judge's rule (for wording experiments)")
     ap.add_argument("-k", type=int, default=10)
     ap.add_argument("-j", type=int, default=64)
+    ap.add_argument("--per-call", type=int, default=1,
+                    help="candidates of one left record judged together (default 1: pairs alone, as in every "
+                         "published run up to jlink 0.5; the package's own default is 20 on a hosted Jev)")
     ap.add_argument("--api", help="provider name (typesafe, openrouter, diffusiongemma, laya); default: JEV_API, "
                                   "then the first hosted provider with a key")
     ap.add_argument("--model", help="model name sent to the provider; default: JEV_MODEL, then the provider's")
@@ -186,7 +189,7 @@ def main() -> None:
     if a.block_all_left:
         blockers = [AllLeft(blockers[0], everyone)]
     linker = jlink.Linker(rule["entity"], on, rule["definition"], blockers, concurrency=a.j,
-                          api=a.api, model=a.model, exact_shortcut=a.exact_shortcut)
+                          api=a.api, model=a.model, exact_shortcut=a.exact_shortcut, per_call=a.per_call)
     audit_before = audit_count(a.laya_audit)
     started = datetime.now(NEW_YORK)
     t0 = time.perf_counter()
@@ -219,7 +222,7 @@ def main() -> None:
     summary |= {
         "api": result.settings["provider"], "requested_model": result.settings["request_model"],
         "resolved_models": result.settings["resolved_models"], "sample_seed": 0 if a.sample else None,
-        "block_all_left": a.block_all_left, "exact_shortcut": a.exact_shortcut, "concurrency": a.j,
+        "block_all_left": a.block_all_left, "exact_shortcut": a.exact_shortcut, "per_call": a.per_call, "concurrency": a.j,
         "timeout": a.timeout, "budget": a.budget, "cache_home": cache_home,
         "started_at": started.isoformat(timespec="seconds"), "finished_at": finished.isoformat(timespec="seconds"),
         "failed_pairs": len(errors), "rejected_422": int(errors.str.startswith("HTTP 422").sum()),

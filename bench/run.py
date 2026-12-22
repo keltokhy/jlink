@@ -57,7 +57,7 @@ def _live(left, right, truth, meta, budget):
         raise ValueError("--live requires jlink.block; merge the blocking implementation first")
     start = perf_counter()
     linker = module.Linker(entity=meta["entity"], definition=meta["definition"], on=meta["on"],
-                           blockers=[block.ngrams(*meta["on"], k=10)])
+                           blockers=[block.ngrams(*meta["on"], k=10)], per_call=1)
     result = linker.link(left, right, left_id="id", right_id="id", how=meta["how"],
                          threshold=0.5, min_margin=0.0, budget=budget)
     audit = _optional_module("jlink.audit", ("score_against_truth",))

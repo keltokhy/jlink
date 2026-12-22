@@ -201,17 +201,21 @@ def pairs_completeness(candidates: pd.DataFrame, truth: pd.DataFrame, *, unorder
 def judge(candidates, left, right, *, on, entity: str | None = None, definition: str = "",
           style: str = "identity", left_id=None, right_id=None,
           api=None, model=None, concurrency=32, budget: float | None = 5.0, cache=True,
-          exact_shortcut=False, progress=True, transport=None) -> tuple[pd.DataFrame, Meter]
+          exact_shortcut=False, per_call: int | None = None,
+          progress=True, transport=None) -> tuple[pd.DataFrame, Meter]
 ```
 
-`style="identity"` asks "Record A and record B refer to the same `<entity>`. `<definition>`" and
+With `per_call=1`, `style="identity"` asks "Record A and record B refer to the same `<entity>`. `<definition>`" and
 needs an entity. `style="rule"` asks "Record A and record B satisfy the following match rule.
 `<definition>`" and needs a definition; the entity is not part of that question. The cache key
 includes the question, so the two styles never share an answer.
 
-One call per pair. The state is `{"record_a": {label: value, ...}, "record_b": {...}}` with
-missing fields dropped. Pairs are judged in descending `sim`, so a budget is spent on the
-likeliest pairs first. Returns the scores table and the cost meter.
+`per_call` is the most candidates of one left record a request may hold. None means 20 for identity
+questions on a hosted Jev and 1 otherwise. At 1 the state is `{"record_a": {label: value, ...},
+"record_b": {...}}`. Above 1 it is `{"context": {"match_rule": ..., "record_a": ...}, "items": {"b0": ...}}`
+with one question per item, and an answer is cached for that whole request only. Missing fields are
+dropped. Requests go out in descending `sim` of their likeliest pair, so a budget is spent on the
+likeliest pairs first. See [judging together](docs/judging-together.md). Returns the scores table and the cost meter.
 
 By default every pair is judged, equal text included: identical names need not be one entity.
 `exact_shortcut=True` accepts a pair at `p = 1` without a call when every `on` field is
@@ -345,10 +349,9 @@ are not files, before blocking or judging. It writes the folder that `Result.sav
 (or `DedupeResult.save`) writes, which is what
 `review create` and `jlink.load` read. `--on city=town` means left column `city`, right column `town`; `--on text=` is a left-only
 field and `--on "=place"` a right-only one (quoted, because zsh expands a leading `=`). `--style rule` requires `--define` and makes `--entity`
-optional. The CLI labels cost and time as short-record scenarios: 330 input tokens per pair
-at $0.042 per million tokens and 200 pairs a second. The API returns these `assumptions` and
-accepts a finite positive `tokens_per_pair` override; it does not infer tokens from record
-length or adjust the short-record throughput assumption. Exit
+optional. `estimate` measures input tokens per pair on a sample of the requests the candidates would
+make, at the provider's list price, and assumes 200 requests a second, measured on short records. The
+API returns these `assumptions` and accepts a finite positive `tokens_per_pair` override. Exit
 status 0 on success, 2 on any error, with a one-line message on stderr prefixed `jlink:`.
 Console scripts `jlink` and `jev-link` are the same program; macOS ships a Java tool at
 `/usr/bin/jlink`, so the docs must mention `jev-link` and `python -m jlink`.

@@ -56,7 +56,7 @@ def test_command_line_alone_reaches_the_review_workflow(tmp_path, monkeypatch, c
     assert set(zip(saved.links.left_id, saved.links.right_id)) == {("001", "7"), ("NA", "8")}
     pd.testing.assert_frame_equal(pd.read_csv(tmp_path / "links.csv", dtype=str, keep_default_na=False)[
         ["left_id", "right_id"]], saved.links[["left_id", "right_id"]])
-    assert saved.settings["question"] == fake.bodies[0]["questions"]["match"]["instructions"]
+    assert saved.settings["question"] == fake.bodies[0]["state"]["context"]["match_rule"]
     assert saved.settings["inputs"]["left"]["compared"]["columns"] == ["name"]
     calls = len(fake.bodies)
     cli(["review", "create", str(run), "--left", str(tmp_path / "left.csv"), "--right", str(tmp_path / "right.csv"),
@@ -149,6 +149,6 @@ def test_resume_finishes_a_saved_run_from_the_command_line(tmp_path, monkeypatch
     cli(["resume", str(run), str(left), str(right), "--no-cache"])
     assert "0 pairs still unjudged or failed" in capsys.readouterr().err
     done = jlink.load(run)
-    assert len(fake.bodies) == len(cut.scores)  # each pair was sent once across both commands
+    assert len(fake.pairs) == len(cut.scores)  # each pair was sent once across both commands
     assert (done.scores["source"] == "jev").all() and len(done.settings["resumes"]) == 1
     assert set(zip(done.links.left_id, done.links.right_id)) == {("001", "7"), ("NA", "8")}
