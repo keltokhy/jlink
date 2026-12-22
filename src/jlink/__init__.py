@@ -7,7 +7,7 @@
     print(result.methods()) # a paragraph for the data appendix
 """
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 from . import block  # noqa: E402
 from .audit import Evaluation, audit_sample, evaluate, score_against_truth  # noqa: E402

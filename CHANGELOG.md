@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - **A record's candidates are judged together.** One request shows a left record beside its rule and up
   to 20 of its candidates and asks about each. On 400 held-out records from each of six benchmarks F1 was
